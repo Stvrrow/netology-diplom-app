@@ -1,0 +1,55 @@
+name: Application
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: application
+  cancel-in-progress: false
+
+jobs:
+  application:
+    runs-on: [self-hosted, linux, x64]
+    env:
+      IMAGE: cr.yandex/crpgghcl2qvfu775cepo/netology-diplom-app
+      YC_SERVICE_ACCOUNT_KEY_FILE: /home/strelnikovam/vscode/netology/15-cloud-01-network/.local/authorized_key.json
+      KUBECONFIG: /home/strelnikovam/.kube/config
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and push
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            IMAGE_TAG="$GITHUB_REF_NAME"
+          else
+            IMAGE_TAG="sha-$GITHUB_SHA"
+          fi
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/netology-docker.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          docker login cr.yandex --username json_key --password-stdin < "$YC_SERVICE_ACCOUNT_KEY_FILE"
+          docker build --provenance=false --output=type=docker,oci-mediatypes=false \
+            --label "org.opencontainers.image.version=$IMAGE_TAG" \
+            -t "$IMAGE:$IMAGE_TAG" .
+          docker push "$IMAGE:$IMAGE_TAG"
+
+      - name: Deploy
+        if: github.ref_type == 'tag'
+        run: |
+          kubectl -n default set image deployment/netology-diplom-app nginx="$IMAGE:$IMAGE_TAG"
+          kubectl -n default rollout status deployment/netology-diplom-app --timeout=300s
